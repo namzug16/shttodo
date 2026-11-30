@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -16,6 +17,7 @@ More lines become notes.
 
 /add Review PRs #work !high @tomorrow
 /habit Gym
+/new_group work  add a group
 /list  send the current reminder now
 /clear delete the messages of the last 48 hours
 /help  this text`
@@ -23,6 +25,7 @@ More lines become notes.
 var telegramCommandMenu = []map[string]string{
 	{"command": "add", "description": "Add a task: title #group !high @tomorrow"},
 	{"command": "habit", "description": "Add a daily habit"},
+	{"command": "new_group", "description": "Add a group: /new_group name"},
 	{"command": "list", "description": "Send the current reminder now"},
 	{"command": "clear", "description": "Delete the messages of the last 48 hours"},
 	{"command": "help", "description": "Show the syntax"},
@@ -68,8 +71,14 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		if err != nil {
 			return "Error: " + err.Error() + "\nUse /add to skip the agent."
 		}
-		if strings.HasPrefix(answer, "DONE ") {
-			return r.markDone(answer)
+		if verb, _, _ := strings.Cut(answer, " "); verb == "DONE" || verb == "UNDONE" || verb == "DELETE" {
+			return r.runItemCommands(answer)
+		}
+		if strings.HasPrefix(answer, "TASK TO HABIT ") {
+			return r.convertTaskToHabit(answer)
+		}
+		if strings.HasPrefix(answer, "EDIT task ") {
+			return r.editTask(answer)
 		}
 		if habitTitle, isHabit := strings.CutPrefix(answer, "HABIT "); isHabit {
 			command, arguments = "/habit", habitTitle
@@ -87,21 +96,10 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 			return "Error: " + err.Error()
 		}
 		task, err := r.store.CreateTask(fields)
-		var apiErr *apiError
-		if errors.As(err, &apiErr) && apiErr.Code == "not_found" && fields.Group != nil {
-			return fmt.Sprintf("Error: group %q does not exist. Groups: %s", *fields.Group, r.groupNames())
-		}
 		if err != nil {
-			return "Error: " + err.Error()
+			return r.taskErrorReply(err, fields)
 		}
-		details := []string{task.Group}
-		if task.Priority != "normal" {
-			details = append(details, task.Priority)
-		}
-		if task.Due != "" {
-			details = append(details, "due "+task.Due)
-		}
-		return fmt.Sprintf("Added to-do: %s (%s)", task.Title, strings.Join(details, ", "))
+		return "Added to-do: " + taskSummary(task)
 	case "/habit":
 		title, notes, _ := strings.Cut(arguments, "\n")
 		notes = strings.TrimSpace(notes)
@@ -110,6 +108,12 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 			return "Error: " + err.Error()
 		}
 		return "Added habit: " + habit.Title
+	case "/new_group":
+		group, err := r.store.CreateGroup(strings.Trim(arguments, `"`))
+		if err != nil {
+			return "Error: " + err.Error()
+		}
+		return "Added group: " + group.Name
 	case "/list":
 		sent, err := r.send(ctx, false)
 		if err != nil {
@@ -130,36 +134,115 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 	return "Unknown command " + command + ". Send /help."
 }
 
-// markDone runs the agent's "DONE task <id>" and "DONE habit <id>" lines, one item per line.
-func (r *reminder) markDone(answer string) string {
+// runItemCommands runs the agent's DONE, UNDONE and DELETE lines, such as "DELETE habit 1", one item per line.
+func (r *reminder) runItemCommands(answer string) string {
 	var replies []string
 	for _, line := range strings.Split(answer, "\n") {
-		var kind string
+		var verb, kind string
 		var id int64
-		if _, err := fmt.Sscanf(line, "DONE %s %d", &kind, &id); err != nil {
+		if _, err := fmt.Sscanf(line, "%s %s %d", &verb, &kind, &id); err != nil {
 			replies = append(replies, fmt.Sprintf("Error: the agent wrote %q", line))
 			continue
 		}
-		switch kind {
-		case "task":
-			task, err := r.store.SetTaskDone(id, true)
-			if err != nil {
-				replies = append(replies, "Error: "+err.Error())
-				continue
-			}
-			replies = append(replies, "Done ✅ "+task.Title)
-		case "habit":
-			habit, err := r.store.SetHabitDone(id, "", true)
-			if err != nil {
-				replies = append(replies, "Error: "+err.Error())
-				continue
-			}
-			replies = append(replies, fmt.Sprintf("Done ✅ %s (streak %d)", habit.Title, habit.CurrentStreak))
-		default:
-			replies = append(replies, fmt.Sprintf("Error: the agent wrote %q", line))
+		reply, err := r.runItemCommand(verb+" "+kind, id)
+		if err != nil {
+			reply = "Error: " + err.Error()
 		}
+		replies = append(replies, reply)
 	}
 	return strings.Join(replies, "\n")
+}
+
+func (r *reminder) runItemCommand(verbAndKind string, id int64) (string, error) {
+	switch verbAndKind {
+	case "DONE task":
+		task, err := r.store.SetTaskDone(id, true)
+		return "Done ✅ " + task.Title, err
+	case "DONE habit":
+		habit, err := r.store.SetHabitDone(id, "", true)
+		return fmt.Sprintf("Done ✅ %s (streak %d)", habit.Title, habit.CurrentStreak), err
+	case "UNDONE task":
+		task, err := r.store.SetTaskDone(id, false)
+		return "Not done ↩️ " + task.Title, err
+	case "UNDONE habit":
+		habit, err := r.store.SetHabitDone(id, "", false)
+		return "Not done today ↩️ " + habit.Title, err
+	case "DELETE task":
+		task, err := r.store.DeleteTask(id)
+		return "Deleted 🗑 " + task.Title, err
+	case "DELETE habit":
+		habit, err := r.store.DeleteHabit(id)
+		return "Deleted 🗑 " + habit.Title, err
+	}
+	return "", fmt.Errorf("the agent wrote %q", fmt.Sprintf("%s %d", verbAndKind, id))
+}
+
+// editTask runs the agent's "EDIT task <id> [new title] [markers]". Lines after the first replace the notes.
+func (r *reminder) editTask(answer string) string {
+	firstLine, notes, _ := strings.Cut(answer, "\n")
+	idText, changes, _ := strings.Cut(strings.TrimPrefix(firstLine, "EDIT task "), " ")
+	id, err := strconv.ParseInt(idText, 10, 64)
+	if err != nil {
+		return fmt.Sprintf("Error: the agent wrote %q", firstLine)
+	}
+	// The placeholder title lets parseTaskMessage read a line that has only markers.
+	fields, err := parseTaskMessage("_ "+changes+"\n"+notes, time.Now())
+	if err != nil {
+		return "Error: " + err.Error()
+	}
+	if title := strings.TrimPrefix(*fields.Title, "_ "); title == "_" {
+		fields.Title = nil
+	} else {
+		fields.Title = &title
+	}
+	if fields == (TaskFields{}) {
+		return fmt.Sprintf("Error: the agent changed nothing: %q", firstLine)
+	}
+	task, err := r.store.UpdateTask(id, fields)
+	if err != nil {
+		return r.taskErrorReply(err, fields)
+	}
+	return "Changed to-do: " + taskSummary(task)
+}
+
+func (r *reminder) taskErrorReply(err error, fields TaskFields) string {
+	var apiErr *apiError
+	if errors.As(err, &apiErr) && apiErr.Code == "not_found" && fields.Group != nil && strings.HasPrefix(apiErr.Message, "group") {
+		return fmt.Sprintf("Error: group %q does not exist. Groups: %s. Add it with /new_group %s", *fields.Group, r.groupNames(), *fields.Group)
+	}
+	return "Error: " + err.Error()
+}
+
+// taskSummary returns "Title (group, high, due YYYY-MM-DD)".
+func taskSummary(task Task) string {
+	details := []string{task.Group}
+	if task.Priority != "normal" {
+		details = append(details, task.Priority)
+	}
+	if task.Due != "" {
+		details = append(details, "due "+task.Due)
+	}
+	return fmt.Sprintf("%s (%s)", task.Title, strings.Join(details, ", "))
+}
+
+// convertTaskToHabit runs the agent's "TASK TO HABIT <id>": it creates the habit before it deletes the task, so a failure loses nothing.
+func (r *reminder) convertTaskToHabit(answer string) string {
+	var id int64
+	if _, err := fmt.Sscanf(answer, "TASK TO HABIT %d", &id); err != nil {
+		return fmt.Sprintf("Error: the agent wrote %q", answer)
+	}
+	task, err := r.store.GetTask(id)
+	if err != nil {
+		return "Error: " + err.Error()
+	}
+	habit, err := r.store.CreateHabit(HabitFields{Title: &task.Title, Notes: &task.Notes})
+	if err != nil {
+		return "Error: " + err.Error()
+	}
+	if _, err := r.store.DeleteTask(id); err != nil {
+		return "Added habit: " + habit.Title + "\nError: " + err.Error()
+	}
+	return "Changed to-do to habit: " + habit.Title
 }
 
 // clearChat deletes the clearMessageLimit messages up to and including lastMessageID.
@@ -188,8 +271,8 @@ func clearBatches(lastMessageID, limit int64) [][]int64 {
 	return batches
 }
 
-// chatPrompt lets the agent either answer from the pending items or return "ADD <task line>",
-// so a new task still goes through parseTaskMessage validation.
+// chatPrompt lets the agent answer from the items or reply with one command, such as "ADD <task line>",
+// so a new or changed task still goes through parseTaskMessage validation.
 func (r *reminder) chatPrompt(message string) (string, error) {
 	pendingItems, err := r.render(true)
 	if err != nil {
@@ -197,6 +280,10 @@ func (r *reminder) chatPrompt(message string) (string, error) {
 	}
 	if pendingItems == "" {
 		pendingItems = "(nothing pending)"
+	}
+	doneTodayItems, err := r.doneTodayItems()
+	if err != nil {
+		return "", err
 	}
 	return fmt.Sprintf(`You are the assistant of the user's personal task manager. The user wrote the message below on Telegram.
 
@@ -209,22 +296,68 @@ Write the title in the language of the message. Extra details go on the next lin
 If the message asks to add a habit, something to do every day, output only:
 HABIT title
 
-If the message says that the user did one or more pending items, output only one line per item,
-with the kind and ID from the brackets in the pending items:
-DONE task 3
-DONE habit 1
+If the message asks to change a pending to-do, output only its ID and what changes: a new title, markers, or both.
+EDIT task 3 [new title] [#group] [!high|!normal|!low] [@YYYY-MM-DD]
+New notes go on the next lines. They replace the old notes.
 
-Otherwise, answer the message from the pending items. Be short and direct. Use the language of the message.
+If the message asks to make a pending to-do a habit, output only:
+TASK TO HABIT 3
+
+If the message says that the user did items, did not do them after all, or wants to delete them,
+output only one line per item:
+DONE task 3
+UNDONE habit 1
+DELETE task 4
+Use DELETE only if the message clearly asks to delete, remove or forget the item.
+UNDONE is only for the done today items.
+
+Take the kind and ID from the brackets.
+
+Otherwise, answer the message from the items. Be short and direct. Use the language of the message.
 Plain text only, no Markdown. Do not invent items. Do not show the bracketed IDs to the user.
-You cannot change or delete items: for that, tell the user to use the CLI.
+To add a group, tell the user to send /new_group name. For other changes, such as habit edits, tell the user to use the CLI.
 
 Now: %s
 
 Pending items:
 %s
 
+Done today:
+%s
+
 Message:
-%s`, r.groupNames(), time.Now().Format("Monday 2006-01-02 15:04"), pendingItems, message), nil
+%s`, r.groupNames(), time.Now().Format("Monday 2006-01-02 15:04"), pendingItems, doneTodayItems, message), nil
+}
+
+// doneTodayItems lists the items the user completed today, with IDs, so the agent can undo a wrong DONE.
+func (r *reminder) doneTodayItems() (string, error) {
+	habits, err := r.store.ListHabits()
+	if err != nil {
+		return "", err
+	}
+	tasks, err := r.store.ListTasks("", true)
+	if err != nil {
+		return "", err
+	}
+	var lines []string
+	for _, habit := range habits {
+		if habit.DoneToday {
+			lines = append(lines, fmt.Sprintf("  • [habit %d] %s", habit.ID, habit.Title))
+		}
+	}
+	for _, task := range tasks {
+		if task.CompletedAt == nil {
+			continue
+		}
+		// completed_at is UTC; the day is the local one, as in todayDate.
+		if completedAt, err := time.Parse(time.RFC3339, *task.CompletedAt); err == nil && completedAt.Local().Format(dateLayout) == todayDate() {
+			lines = append(lines, fmt.Sprintf("  • [task %d] %s", task.ID, task.Title))
+		}
+	}
+	if len(lines) == 0 {
+		return "(nothing)", nil
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 func (r *reminder) groupNames() string {
@@ -256,8 +389,8 @@ func parseTaskMessage(text string, now time.Time) (TaskFields, error) {
 		case '#':
 			target = &fields.Group
 		case '!':
-			if value != "high" && value != "low" {
-				return fields, fmt.Errorf("unknown priority marker %s: use !high or !low", word)
+			if !validPriorities[value] {
+				return fields, fmt.Errorf("unknown priority marker %s: use !high, !normal or !low", word)
 			}
 			target = &fields.Priority
 		case '@':

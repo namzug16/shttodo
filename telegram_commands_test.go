@@ -26,6 +26,7 @@ func TestParseTaskMessage(t *testing.T) {
 		{"Pay rent @fri !low", "Pay rent", "<nil>", "low", "2026-11-27", "<nil>"},
 		{"Ship it @2026-12-24\nask finance first\nthen deploy", "Ship it", "<nil>", "<nil>", "2026-12-24", "ask finance first\nthen deploy"},
 		{"#work", "#work", "<nil>", "<nil>", "<nil>", "<nil>"},
+		{"Relax !normal", "Relax", "<nil>", "normal", "<nil>", "<nil>"},
 	}
 	for _, testCase := range cases {
 		fields, err := parseTaskMessage(testCase.message, wednesday)
@@ -54,7 +55,9 @@ func TestHandleTextMessage(t *testing.T) {
 	}
 	cases := []struct{ message, wantReply string }{
 		{"/add@shttodo_bot Review #work", "Added to-do: Review (work)"},
-		{"/add Plan !high #nope", `Error: group "nope" does not exist. Groups: master, work`},
+		{"/add Plan !high #nope", `Error: group "nope" does not exist. Groups: master, work. Add it with /new_group nope`},
+		{`/new_group "home"`, "Added group: home"},
+		{"/new_group Home Office", `Error: invalid group name "Home Office": use 1-32 characters of a-z, 0-9 and -`},
 		{"/habit Gym\nevery morning", "Added habit: Gym"},
 		{"/add", "Error: the title is empty"},
 		{"/bogus", "Unknown command /bogus. Send /help."},
@@ -87,9 +90,40 @@ func TestHandleTextMessageWithAgent(t *testing.T) {
 	if got, want := r.handleTextMessage(t.Context(), "i delivered x", 0), "Done ✅ Deliver X\nError: task 99 does not exist"; got != want {
 		t.Errorf("done: got %q, want %q", got, want)
 	}
+	// The agent sees the items done today and can undo them.
+	r.agentCommand = `awk '/^Done today:/{d=1} d && /\[task 1\] Deliver X/{f=1} END{if (!f) exit 1; print "UNDONE task 1"}'`
+	if got, want := r.handleTextMessage(t.Context(), "oops, i did not deliver x", 0), "Not done ↩️ Deliver X"; got != want {
+		t.Errorf("undone: got %q, want %q", got, want)
+	}
+	r.agentCommand = `printf 'EDIT task 1 !high @2027-07-01\nask finance'`
+	if got, want := r.handleTextMessage(t.Context(), "move x to july 1st, it is urgent", 0), "Changed to-do: Deliver X (master, high, due 2027-07-01)"; got != want {
+		t.Errorf("edit markers: got %q, want %q", got, want)
+	}
+	if task, _ := r.store.GetTask(1); task.Notes != "ask finance" {
+		t.Errorf("edit notes: got %q", task.Notes)
+	}
+	r.agentCommand = "echo EDIT task 1 Deliver Y"
+	if got, want := r.handleTextMessage(t.Context(), "rename x to y", 0), "Changed to-do: Deliver Y (master, high, due 2027-07-01)"; got != want {
+		t.Errorf("edit title: got %q, want %q", got, want)
+	}
+	r.agentCommand = "echo EDIT task 1"
+	if got := r.handleTextMessage(t.Context(), "change y", 0); !strings.HasPrefix(got, "Error: the agent changed nothing") {
+		t.Errorf("empty edit: got %q", got)
+	}
 	r.agentCommand = "echo HABIT Gym"
 	if got, want := r.handleTextMessage(t.Context(), "add the gym as a habit", 0), "Added habit: Gym"; got != want {
 		t.Errorf("habit: got %q, want %q", got, want)
+	}
+	r.agentCommand = "echo TASK TO HABIT 2"
+	if got, want := r.handleTextMessage(t.Context(), "exact title should be a daily habit", 0), "Changed to-do to habit: Exact title"; got != want {
+		t.Errorf("task to habit: got %q, want %q", got, want)
+	}
+	if _, err := r.store.GetTask(2); err == nil {
+		t.Error("task to habit: the task must be deleted")
+	}
+	r.agentCommand = `printf 'DELETE task 1\nDELETE habit 99'`
+	if got, want := r.handleTextMessage(t.Context(), "forget y", 0), "Deleted 🗑 Deliver Y\nError: habit 99 does not exist"; got != want {
+		t.Errorf("delete: got %q, want %q", got, want)
 	}
 	r.agentCommand = "exit 1"
 	if got := r.handleTextMessage(t.Context(), "anything", 0); !strings.HasPrefix(got, "Error: agent command") {
