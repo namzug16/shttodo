@@ -95,39 +95,93 @@ func TestHandleTextMessageWithAgent(t *testing.T) {
 	if got, want := r.handleTextMessage(t.Context(), "oops, i did not deliver x", 0), "Not done ↩️ Deliver X"; got != want {
 		t.Errorf("undone: got %q, want %q", got, want)
 	}
-	r.agentCommand = `printf 'EDIT task 1 !high @2027-07-01\nask finance'`
-	if got, want := r.handleTextMessage(t.Context(), "move x to july 1st, it is urgent", 0), "Changed to-do: Deliver X (master, high, due 2027-07-01)"; got != want {
-		t.Errorf("edit markers: got %q, want %q", got, want)
-	}
-	if task, _ := r.store.GetTask(1); task.Notes != "ask finance" {
-		t.Errorf("edit notes: got %q", task.Notes)
-	}
-	r.agentCommand = "echo EDIT task 1 Deliver Y"
-	if got, want := r.handleTextMessage(t.Context(), "rename x to y", 0), "Changed to-do: Deliver Y (master, high, due 2027-07-01)"; got != want {
-		t.Errorf("edit title: got %q, want %q", got, want)
-	}
-	r.agentCommand = "echo EDIT task 1"
-	if got := r.handleTextMessage(t.Context(), "change y", 0); !strings.HasPrefix(got, "Error: the agent changed nothing") {
-		t.Errorf("empty edit: got %q", got)
-	}
 	r.agentCommand = "echo HABIT Gym"
 	if got, want := r.handleTextMessage(t.Context(), "add the gym as a habit", 0), "Added habit: Gym"; got != want {
 		t.Errorf("habit: got %q, want %q", got, want)
 	}
-	r.agentCommand = "echo TASK TO HABIT 2"
-	if got, want := r.handleTextMessage(t.Context(), "exact title should be a daily habit", 0), "Changed to-do to habit: Exact title"; got != want {
-		t.Errorf("task to habit: got %q, want %q", got, want)
-	}
-	if _, err := r.store.GetTask(2); err == nil {
-		t.Error("task to habit: the task must be deleted")
-	}
-	r.agentCommand = `printf 'DELETE task 1\nDELETE habit 99'`
-	if got, want := r.handleTextMessage(t.Context(), "forget y", 0), "Deleted 🗑 Deliver Y\nError: habit 99 does not exist"; got != want {
-		t.Errorf("delete: got %q, want %q", got, want)
-	}
 	r.agentCommand = "exit 1"
 	if got := r.handleTextMessage(t.Context(), "anything", 0); !strings.HasPrefix(got, "Error: agent command") {
 		t.Errorf("failing agent: got %q", got)
+	}
+}
+
+func TestNeedsConfirmation(t *testing.T) {
+	cases := map[string]bool{
+		"EDIT task 1 @tomorrow":        true,
+		"TASK TO HABIT 2":              true,
+		"DELETE task 3":                true,
+		"DONE task 1\nDELETE task 3":   true,
+		"DONE task 1\nUNDONE habit 2":  false,
+		"ADD Review\nDELETE old notes": false,
+		"HABIT Gym":                    false,
+		"You have two to-dos.":         false,
+	}
+	for answer, want := range cases {
+		if got := needsConfirmation(answer); got != want {
+			t.Errorf("needsConfirmation(%q) = %v, want %v", answer, got, want)
+		}
+	}
+}
+
+func TestConfirmedActions(t *testing.T) {
+	r := &reminder{store: newTestStore(t)}
+	for _, line := range []string{"/add Deliver X @2027-06-01", "/add Exact title", "/habit Gym"} {
+		r.handleTextMessage(t.Context(), line, 0)
+	}
+	// confirm runs an agent reply the way the Confirm button does.
+	confirm := func(answer string) (preview, result string) {
+		preview, err := r.previewAction(answer)
+		if err != nil {
+			return "Error: " + err.Error(), ""
+		}
+		if err := r.store.SetState(pendingActionKey, "7\n"+answer); err != nil {
+			t.Fatal(err)
+		}
+		return preview, r.resolvePendingAction(7, true)
+	}
+	cases := []struct{ answer, wantPreview, wantResult string }{
+		{"EDIT task 1 !high @2027-07-01\nask finance",
+			"Change the to-do \"Deliver X\":\n  • priority: high\n  • due: 2027-07-01\n  • notes: ask finance",
+			"Changed to-do: Deliver X (master, high, due 2027-07-01)"},
+		{"EDIT task 1 Deliver Y", "Change the to-do \"Deliver X\":\n  • title: Deliver Y", "Changed to-do: Deliver Y (master, high, due 2027-07-01)"},
+		{"EDIT task 1", `Error: the agent changed nothing: "EDIT task 1"`, ""},
+		{"EDIT task 1 #nope", `Error: group "nope" does not exist. Groups: master. Add it with /new_group nope`, ""},
+		{"TASK TO HABIT 2", `Make the to-do "Exact title" a daily habit? The to-do will be deleted.`, "Changed to-do to habit: Exact title"},
+		{"DONE habit 1\nDELETE task 99", "Error: task 99 does not exist", ""},
+		{"DONE habit 1\nDELETE task 1", "Mark done the habit \"Gym\"\nDelete the to-do \"Deliver Y\"", "Done ✅ Gym (streak 1)\nDeleted 🗑 Deliver Y"},
+	}
+	for _, testCase := range cases {
+		preview, result := confirm(testCase.answer)
+		if preview != testCase.wantPreview || result != testCase.wantResult {
+			t.Errorf("%q: got %q / %q, want %q / %q", testCase.answer, preview, result, testCase.wantPreview, testCase.wantResult)
+		}
+	}
+	if task, err := r.store.GetTask(2); err == nil {
+		t.Errorf("task to habit: the task must be deleted, got %v", task)
+	}
+
+	pending := func() {
+		if err := r.store.SetState(pendingActionKey, "8\nDELETE habit 1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pending()
+	if got := r.resolvePendingAction(5, true); got != "This preview expired. Ask again." {
+		t.Errorf("old button: got %q", got)
+	}
+	if got := r.resolvePendingAction(8, false); got != "Cancelled ✖️" {
+		t.Errorf("cancel: got %q", got)
+	}
+	if got := r.resolvePendingAction(8, true); got != "This preview expired. Ask again." {
+		t.Errorf("tap after cancel: got %q", got)
+	}
+	pending()
+	r.handleTextMessage(t.Context(), "/help", 0)
+	if got := r.resolvePendingAction(8, true); got != "This preview expired. Ask again." {
+		t.Errorf("a new message must cancel the preview: got %q", got)
+	}
+	if _, err := r.store.GetHabit(1, ""); err != nil {
+		t.Errorf("the habit must still exist: %v", err)
 	}
 }
 

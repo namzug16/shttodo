@@ -49,6 +49,10 @@ func (r *reminder) reply(ctx context.Context, text string) {
 
 // handleTextMessage returns the reply. Plain text without a command goes to the agent.
 func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID int64) string {
+	// A new message cancels the preview that waits for confirmation, so an old button cannot run a forgotten action.
+	if err := r.store.SetState(pendingActionKey, ""); err != nil {
+		return "Error: " + err.Error()
+	}
 	text = strings.TrimSpace(text)
 	command, arguments := "/add", text
 	if strings.HasPrefix(text, "/") {
@@ -71,14 +75,11 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		if err != nil {
 			return "Error: " + err.Error() + "\nUse /add to skip the agent."
 		}
-		if verb, _, _ := strings.Cut(answer, " "); verb == "DONE" || verb == "UNDONE" || verb == "DELETE" {
+		if needsConfirmation(answer) {
+			return r.askConfirmation(ctx, answer)
+		}
+		if isItemCommandReply(answer) {
 			return r.runItemCommands(answer)
-		}
-		if strings.HasPrefix(answer, "TASK TO HABIT ") {
-			return r.convertTaskToHabit(answer)
-		}
-		if strings.HasPrefix(answer, "EDIT task ") {
-			return r.editTask(answer)
 		}
 		if habitTitle, isHabit := strings.CutPrefix(answer, "HABIT "); isHabit {
 			command, arguments = "/habit", habitTitle
@@ -97,7 +98,7 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		}
 		task, err := r.store.CreateTask(fields)
 		if err != nil {
-			return r.taskErrorReply(err, fields)
+			return "Error: " + r.taskError(err, fields).Error()
 		}
 		return "Added to-do: " + taskSummary(task)
 	case "/habit":
@@ -132,6 +133,140 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		return telegramHelpText
 	}
 	return "Unknown command " + command + ". Send /help."
+}
+
+// needsConfirmation reports the agent replies that delete or overwrite data the chat cannot restore.
+func needsConfirmation(answer string) bool {
+	if strings.HasPrefix(answer, "EDIT task ") || strings.HasPrefix(answer, "TASK TO HABIT ") {
+		return true
+	}
+	return isItemCommandReply(answer) && strings.Contains("\n"+answer, "\nDELETE ")
+}
+
+func isItemCommandReply(answer string) bool {
+	verb, _, _ := strings.Cut(answer, " ")
+	return verb == "DONE" || verb == "UNDONE" || verb == "DELETE"
+}
+
+// askConfirmation sends the preview with Confirm and Cancel buttons. The action waits in the state table,
+// because a button holds only 64 bytes of data.
+func (r *reminder) askConfirmation(ctx context.Context, answer string) string {
+	preview, err := r.previewAction(answer)
+	if err != nil {
+		return "Error: " + err.Error()
+	}
+	buttons := inlineKeyboard{[][]inlineButton{{{"✅ Confirm", "confirm"}, {"✖️ Cancel", "cancel"}}}}
+	var message telegramMessage
+	if err := r.bot.call(ctx, "sendMessage", map[string]any{"chat_id": r.bot.chatID, "text": preview, "reply_markup": buttons}, &message); err != nil {
+		return "Error: " + err.Error()
+	}
+	if err := r.store.SetState(pendingActionKey, fmt.Sprintf("%d\n%s", message.MessageID, answer)); err != nil {
+		return "Error: " + err.Error()
+	}
+	return ""
+}
+
+// previewAction describes the agent's reply from the stored items, so the preview shows what will really change.
+func (r *reminder) previewAction(answer string) (string, error) {
+	if strings.HasPrefix(answer, "EDIT task ") {
+		id, fields, err := parseTaskEdit(answer)
+		if err != nil {
+			return "", err
+		}
+		task, err := r.store.GetTask(id)
+		if err != nil {
+			return "", err
+		}
+		if err := r.store.validateTaskFields(fields); err != nil {
+			return "", r.taskError(err, fields)
+		}
+		lines := []string{fmt.Sprintf("Change the to-do %q:", task.Title)}
+		for _, change := range []struct {
+			name  string
+			value *string
+		}{{"title", fields.Title}, {"group", fields.Group}, {"priority", fields.Priority}, {"due", fields.Due}, {"notes", fields.Notes}} {
+			if change.value != nil {
+				lines = append(lines, "  • "+change.name+": "+*change.value)
+			}
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+	if strings.HasPrefix(answer, "TASK TO HABIT ") {
+		var id int64
+		if _, err := fmt.Sscanf(answer, "TASK TO HABIT %d", &id); err != nil {
+			return "", fmt.Errorf("the agent wrote %q", answer)
+		}
+		task, err := r.store.GetTask(id)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Make the to-do %q a daily habit? The to-do will be deleted.", task.Title), nil
+	}
+	actionsByVerb := map[string]string{"DONE": "Mark done", "UNDONE": "Mark not done", "DELETE": "Delete"}
+	var lines []string
+	for _, line := range strings.Split(answer, "\n") {
+		var verb, kind string
+		var id int64
+		if _, err := fmt.Sscanf(line, "%s %s %d", &verb, &kind, &id); err != nil || actionsByVerb[verb] == "" {
+			return "", fmt.Errorf("the agent wrote %q", line)
+		}
+		var title string
+		var err error
+		switch kind {
+		case "task":
+			var task Task
+			task, err = r.store.GetTask(id)
+			title, kind = task.Title, "to-do"
+		case "habit":
+			var habit Habit
+			habit, err = r.store.GetHabit(id, "")
+			title = habit.Title
+		default:
+			err = fmt.Errorf("the agent wrote %q", line)
+		}
+		if err != nil {
+			return "", err
+		}
+		lines = append(lines, fmt.Sprintf("%s the %s %q", actionsByVerb[verb], kind, title))
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// resolvePendingAction runs or cancels the action that waits for the preview with this message ID.
+func (r *reminder) resolvePendingAction(previewMessageID int64, confirmed bool) string {
+	pending, err := r.store.GetState(pendingActionKey)
+	if err != nil {
+		return "Error: " + err.Error()
+	}
+	storedMessageID, answer, _ := strings.Cut(pending, "\n")
+	if storedMessageID != strconv.FormatInt(previewMessageID, 10) {
+		return "This preview expired. Ask again."
+	}
+	// Clear it first, so a second tap cannot run the action twice.
+	if err := r.store.SetState(pendingActionKey, ""); err != nil {
+		return "Error: " + err.Error()
+	}
+	switch {
+	case !confirmed:
+		return "Cancelled ✖️"
+	case strings.HasPrefix(answer, "EDIT task "):
+		return r.editTask(answer)
+	case strings.HasPrefix(answer, "TASK TO HABIT "):
+		return r.convertTaskToHabit(answer)
+	}
+	return r.runItemCommands(answer)
+}
+
+// handleConfirmationButton adds the result to the preview. The edit removes the buttons.
+func (r *reminder) handleConfirmationButton(ctx context.Context, query *telegramCallbackQuery) {
+	result := r.resolvePendingAction(query.Message.MessageID, query.Data == "confirm")
+	if err := r.bot.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": query.ID}, nil); err != nil {
+		log.Printf("reminder: %v", err)
+	}
+	edit := map[string]any{"chat_id": r.bot.chatID, "message_id": query.Message.MessageID, "text": query.Message.Text + "\n\n" + result}
+	if err := r.bot.call(ctx, "editMessageText", edit, nil); err != nil {
+		log.Printf("reminder: %v", err)
+	}
 }
 
 // runItemCommands runs the agent's DONE, UNDONE and DELETE lines, such as "DELETE habit 1", one item per line.
@@ -177,18 +312,18 @@ func (r *reminder) runItemCommand(verbAndKind string, id int64) (string, error) 
 	return "", fmt.Errorf("the agent wrote %q", fmt.Sprintf("%s %d", verbAndKind, id))
 }
 
-// editTask runs the agent's "EDIT task <id> [new title] [markers]". Lines after the first replace the notes.
-func (r *reminder) editTask(answer string) string {
+// parseTaskEdit reads the agent's "EDIT task <id> [new title] [markers]". Lines after the first replace the notes.
+func parseTaskEdit(answer string) (int64, TaskFields, error) {
 	firstLine, notes, _ := strings.Cut(answer, "\n")
 	idText, changes, _ := strings.Cut(strings.TrimPrefix(firstLine, "EDIT task "), " ")
 	id, err := strconv.ParseInt(idText, 10, 64)
 	if err != nil {
-		return fmt.Sprintf("Error: the agent wrote %q", firstLine)
+		return 0, TaskFields{}, fmt.Errorf("the agent wrote %q", firstLine)
 	}
 	// The placeholder title lets parseTaskMessage read a line that has only markers.
 	fields, err := parseTaskMessage("_ "+changes+"\n"+notes, time.Now())
 	if err != nil {
-		return "Error: " + err.Error()
+		return 0, TaskFields{}, err
 	}
 	if title := strings.TrimPrefix(*fields.Title, "_ "); title == "_" {
 		fields.Title = nil
@@ -196,21 +331,30 @@ func (r *reminder) editTask(answer string) string {
 		fields.Title = &title
 	}
 	if fields == (TaskFields{}) {
-		return fmt.Sprintf("Error: the agent changed nothing: %q", firstLine)
+		return 0, TaskFields{}, fmt.Errorf("the agent changed nothing: %q", firstLine)
+	}
+	return id, fields, nil
+}
+
+func (r *reminder) editTask(answer string) string {
+	id, fields, err := parseTaskEdit(answer)
+	if err != nil {
+		return "Error: " + err.Error()
 	}
 	task, err := r.store.UpdateTask(id, fields)
 	if err != nil {
-		return r.taskErrorReply(err, fields)
+		return "Error: " + r.taskError(err, fields).Error()
 	}
 	return "Changed to-do: " + taskSummary(task)
 }
 
-func (r *reminder) taskErrorReply(err error, fields TaskFields) string {
+// taskError replaces the CLI hint of a missing group with the Telegram command.
+func (r *reminder) taskError(err error, fields TaskFields) error {
 	var apiErr *apiError
 	if errors.As(err, &apiErr) && apiErr.Code == "not_found" && fields.Group != nil && strings.HasPrefix(apiErr.Message, "group") {
-		return fmt.Sprintf("Error: group %q does not exist. Groups: %s. Add it with /new_group %s", *fields.Group, r.groupNames(), *fields.Group)
+		return fmt.Errorf("group %q does not exist. Groups: %s. Add it with /new_group %s", *fields.Group, r.groupNames(), *fields.Group)
 	}
-	return "Error: " + err.Error()
+	return err
 }
 
 // taskSummary returns "Title (group, high, due YYYY-MM-DD)".

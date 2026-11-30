@@ -17,6 +17,15 @@ type telegramBot struct {
 	httpClient *http.Client
 }
 
+type inlineButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data"`
+}
+
+type inlineKeyboard struct {
+	InlineKeyboard [][]inlineButton `json:"inline_keyboard"`
+}
+
 type telegramMessage struct {
 	MessageID int64 `json:"message_id"`
 	Chat      struct {
@@ -25,9 +34,16 @@ type telegramMessage struct {
 	Text string `json:"text"`
 }
 
+type telegramCallbackQuery struct {
+	ID      string           `json:"id"`
+	Data    string           `json:"data"`
+	Message *telegramMessage `json:"message"`
+}
+
 type telegramUpdate struct {
-	UpdateID int64            `json:"update_id"`
-	Message  *telegramMessage `json:"message"`
+	UpdateID      int64                  `json:"update_id"`
+	Message       *telegramMessage       `json:"message"`
+	CallbackQuery *telegramCallbackQuery `json:"callback_query"`
 }
 
 func newTelegramBot(botToken string, chatID int64) *telegramBot {

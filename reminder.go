@@ -14,6 +14,7 @@ import (
 const (
 	reminderTextLimitBytes  = 3800 // Telegram allows 4096 characters per message.
 	lastReminderMessageKey  = "last_reminder_message_id"
+	pendingActionKey        = "pending_action" // "<preview message ID>\n<agent reply>"
 	reminderTitleLimitRunes = 100
 	agentTimeout            = 3 * time.Minute
 	agentOutputLimitRunes   = 4000
@@ -220,7 +221,7 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 	for ctx.Err() == nil {
 		var updates []telegramUpdate
 		err := r.bot.call(ctx, "getUpdates", map[string]any{
-			"offset": nextUpdateOffset, "timeout": 50, "allowed_updates": []string{"message"},
+			"offset": nextUpdateOffset, "timeout": 50, "allowed_updates": []string{"message", "callback_query"},
 		}, &updates)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -233,6 +234,9 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 			nextUpdateOffset = update.UpdateID + 1
 			if update.Message != nil && update.Message.Chat.ID == r.bot.chatID {
 				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text, update.Message.MessageID))
+			}
+			if query := update.CallbackQuery; query != nil && query.Message != nil && query.Message.Chat.ID == r.bot.chatID {
+				r.handleConfirmationButton(ctx, query)
 			}
 		}
 	}
