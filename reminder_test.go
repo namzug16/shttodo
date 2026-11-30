@@ -50,17 +50,17 @@ func TestBuildReminder(t *testing.T) {
 		{ID: 12, Title: "Review PRs", Group: "forte", Priority: "high", Due: "2026-03-09"},
 		{ID: 3, Title: "Pay invoice", Group: "master", Priority: "normal", Due: "2026-03-10"},
 	}
-	text, keyboard := buildReminder(habits, tasks, "2026-03-10")
-	want := "Today\n  ⬜ Gym\n\nforte\n  #12 ⚠️ Review PRs (high) due 2026-03-09\n\nmaster\n  #3 📅 Pay invoice due 2026-03-10"
+	text := buildReminder(habits, tasks, "2026-03-10", false)
+	want := "🔁 Habits for today\n  • Gym\n\n📋 To-dos in forte\n  • ⚠️ Review PRs (high, overdue since 2026-03-09)\n\n📋 To-dos in master\n  • 📅 Pay invoice (due today)"
 	if text != want {
 		t.Errorf("text:\n%s\nwant:\n%s", text, want)
 	}
-	if len(keyboard) != 3 || keyboard[0][0].CallbackData != "habit:1" || keyboard[1][0].CallbackData != "task:12" {
-		t.Errorf("unexpected keyboard: %+v", keyboard)
+	if text := buildReminder(habits, tasks, "2026-03-10", true); !strings.Contains(text, "• [habit 1] Gym") || !strings.Contains(text, "• [task 12] ⚠️ Review PRs") {
+		t.Errorf("missing IDs for the agent:\n%s", text)
 	}
 
-	if text, keyboard := buildReminder(habits[1:], nil, "2026-03-10"); text != "" || len(keyboard) != 0 {
-		t.Errorf("expected empty reminder, got %q %v", text, keyboard)
+	if text := buildReminder(habits[1:], nil, "2026-03-10", false); text != "" {
+		t.Errorf("expected empty reminder, got %q", text)
 	}
 }
 
@@ -69,11 +69,12 @@ func TestBuildReminderLimits(t *testing.T) {
 	for id := 1; id <= 80; id++ {
 		tasks = append(tasks, Task{ID: int64(id), Title: strings.Repeat("x", 200), Group: "master"})
 	}
-	text, keyboard := buildReminder(nil, tasks, "2026-03-10")
-	if len(text) > 4096 || len(keyboard) > reminderItemLimit {
-		t.Fatalf("over Telegram limits: %d bytes, %d buttons", len(text), len(keyboard))
+	text := buildReminder(nil, tasks, "2026-03-10", false)
+	if len(text) > 4096 {
+		t.Fatalf("over the Telegram limit: %d bytes", len(text))
 	}
-	if !strings.HasSuffix(text, fmt.Sprintf("+%d more", 80-len(keyboard))) {
+	shown := strings.Count(text, "•")
+	if !strings.HasSuffix(text, fmt.Sprintf("+%d more", 80-shown)) {
 		t.Fatalf("missing overflow line: %q", text[len(text)-20:])
 	}
 }

@@ -12,11 +12,9 @@ import (
 )
 
 const (
-	reminderItemLimit       = 50
 	reminderTextLimitBytes  = 3800 // Telegram allows 4096 characters per message.
 	lastReminderMessageKey  = "last_reminder_message_id"
 	reminderTitleLimitRunes = 100
-	buttonTextLimitRunes    = 40
 	agentTimeout            = 3 * time.Minute
 	agentOutputLimitRunes   = 4000
 	defaultAgentPrompt      = "Write a short Telegram reminder for the pending items below. Be direct and a bit motivating. Mention overdue and high priority items first. Plain text only, no Markdown. Do not invent items."
@@ -66,53 +64,67 @@ func truncateRunes(text string, limit int) string {
 	return string(runes[:limit-1]) + "…"
 }
 
-// buildReminder renders pending habits, then pending tasks in list order. An empty keyboard means nothing is pending.
-func buildReminder(habits []Habit, tasks []Task, today string) (string, [][]inlineButton) {
-	type reminderItem struct{ section, line, buttonText, callbackData string }
+// buildReminder renders pending habits, then pending to-dos by group in list order. Empty text means nothing is pending.
+// With includeIDs, each line starts with "[habit 1]" or "[task 3]" so the agent can mark items done.
+func buildReminder(habits []Habit, tasks []Task, today string, includeIDs bool) string {
+	type reminderItem struct{ section, line string }
 	var items []reminderItem
 	for _, habit := range habits {
 		if !habit.DoneToday {
-			title := truncateRunes(habit.Title, reminderTitleLimitRunes)
-			items = append(items, reminderItem{"Today", "⬜ " + title, "✅ " + habit.Title, fmt.Sprintf("habit:%d", habit.ID)})
+			line := truncateRunes(habit.Title, reminderTitleLimitRunes)
+			if includeIDs {
+				line = fmt.Sprintf("[habit %d] %s", habit.ID, line)
+			}
+			items = append(items, reminderItem{"🔁 Habits for today", line})
 		}
 	}
 	for _, task := range tasks {
 		marker := ""
-		if task.Due != "" && task.Due < today {
-			marker = "⚠️ "
-		} else if task.Due == today {
-			marker = "📅 "
-		}
-		line := fmt.Sprintf("#%d %s%s", task.ID, marker, truncateRunes(task.Title, reminderTitleLimitRunes))
+		var details []string
 		if task.Priority == "high" {
-			line += " (high)"
+			details = append(details, "high")
 		}
-		if task.Due != "" {
-			line += " due " + task.Due
+		switch {
+		case task.Due == "":
+		case task.Due < today:
+			marker = "⚠️ "
+			details = append(details, "overdue since "+task.Due)
+		case task.Due == today:
+			marker = "📅 "
+			details = append(details, "due today")
+		default:
+			details = append(details, "due "+task.Due)
 		}
-		items = append(items, reminderItem{task.Group, line, fmt.Sprintf("✅ #%d %s", task.ID, task.Title), fmt.Sprintf("task:%d", task.ID)})
+		line := marker + truncateRunes(task.Title, reminderTitleLimitRunes)
+		if len(details) > 0 {
+			line += " (" + strings.Join(details, ", ") + ")"
+		}
+		if includeIDs {
+			line = fmt.Sprintf("[task %d] %s", task.ID, line)
+		}
+		items = append(items, reminderItem{"📋 To-dos in " + task.Group, line})
 	}
 
 	var text strings.Builder
-	var keyboard [][]inlineButton
 	currentSection := ""
+	shown := 0
 	for _, item := range items {
 		addition := ""
 		if item.section != currentSection {
 			addition = "\n" + item.section + "\n"
 		}
-		addition += "  " + item.line + "\n"
-		if len(keyboard) == reminderItemLimit || text.Len()+len(addition) > reminderTextLimitBytes {
+		addition += "  • " + item.line + "\n"
+		if text.Len()+len(addition) > reminderTextLimitBytes {
 			break
 		}
 		text.WriteString(addition)
 		currentSection = item.section
-		keyboard = append(keyboard, []inlineButton{{truncateRunes(item.buttonText, buttonTextLimitRunes), item.callbackData}})
+		shown++
 	}
-	if hidden := len(items) - len(keyboard); hidden > 0 {
+	if hidden := len(items) - shown; hidden > 0 {
 		fmt.Fprintf(&text, "\n+%d more", hidden)
 	}
-	return strings.TrimSpace(text.String()), keyboard
+	return strings.TrimSpace(text.String())
 }
 
 // runAgent runs command with sh -c, writes input to its stdin and returns its stdout.
@@ -133,17 +145,16 @@ func runAgent(ctx context.Context, command, input string) (string, error) {
 	return truncateRunes(output, agentOutputLimitRunes), nil
 }
 
-func (r *reminder) render() (string, [][]inlineButton, error) {
+func (r *reminder) render(includeIDs bool) (string, error) {
 	habits, err := r.store.ListHabits()
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	tasks, err := r.store.ListTasks("", false)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
-	text, keyboard := buildReminder(habits, tasks, todayDate())
-	return text, keyboard, nil
+	return buildReminder(habits, tasks, todayDate(), includeIDs), nil
 }
 
 func (r *reminder) runSchedule(ctx context.Context) {
@@ -162,14 +173,14 @@ func (r *reminder) runSchedule(ctx context.Context) {
 	}
 }
 
-// send replaces the previous reminder, so only one message has live buttons. It reports false when nothing is pending.
+// send replaces the previous reminder, so the chat keeps only the current list. It reports false when nothing is pending.
 // With writeWithAgent, the agent command writes the text; the plain list is the fallback when it fails.
 func (r *reminder) send(ctx context.Context, writeWithAgent bool) (bool, error) {
-	text, keyboard, err := r.render()
+	text, err := r.render(false)
 	if err != nil {
 		return false, err
 	}
-	if writeWithAgent && len(keyboard) > 0 {
+	if writeWithAgent && text != "" {
 		input := fmt.Sprintf("%s\n\nNow: %s\n\nPending items:\n%s", r.agentPrompt, time.Now().Format("Monday 2006-01-02 15:04"), text)
 		if agentText, err := runAgent(ctx, r.agentCommand, input); err != nil {
 			log.Printf("reminder: %v", err)
@@ -191,13 +202,11 @@ func (r *reminder) send(ctx context.Context, writeWithAgent bool) (bool, error) 
 			return false, err
 		}
 	}
-	if len(keyboard) == 0 {
+	if text == "" {
 		return false, nil
 	}
 	var message telegramMessage
-	if err := r.bot.call(ctx, "sendMessage", map[string]any{
-		"chat_id": r.bot.chatID, "text": text, "reply_markup": inlineKeyboard{keyboard},
-	}, &message); err != nil {
+	if err := r.bot.call(ctx, "sendMessage", map[string]any{"chat_id": r.bot.chatID, "text": text}, &message); err != nil {
 		return false, err
 	}
 	return true, r.store.SetState(lastReminderMessageKey, strconv.FormatInt(message.MessageID, 10))
@@ -211,7 +220,7 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 	for ctx.Err() == nil {
 		var updates []telegramUpdate
 		err := r.bot.call(ctx, "getUpdates", map[string]any{
-			"offset": nextUpdateOffset, "timeout": 50, "allowed_updates": []string{"message", "callback_query"},
+			"offset": nextUpdateOffset, "timeout": 50, "allowed_updates": []string{"message"},
 		}, &updates)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -222,54 +231,9 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 		}
 		for _, update := range updates {
 			nextUpdateOffset = update.UpdateID + 1
-			if update.CallbackQuery != nil {
-				r.handleButtonPress(ctx, update.CallbackQuery)
-			}
 			if update.Message != nil && update.Message.Chat.ID == r.bot.chatID {
 				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text, update.Message.MessageID))
 			}
 		}
-	}
-}
-
-func (r *reminder) handleButtonPress(ctx context.Context, query *telegramCallbackQuery) {
-	if query.Message == nil || query.Message.Chat.ID != r.bot.chatID {
-		return
-	}
-	kind, idText, _ := strings.Cut(query.Data, ":")
-	id, _ := strconv.ParseInt(idText, 10, 64)
-	var answer string
-	var err error
-	switch kind {
-	case "task":
-		var task Task
-		task, err = r.store.SetTaskDone(id, true)
-		answer = "Done: " + task.Title
-	case "habit":
-		var habit Habit
-		habit, err = r.store.SetHabitDone(id, "", true)
-		answer = fmt.Sprintf("Done: %s (streak %d)", habit.Title, habit.CurrentStreak)
-	default:
-		err = fmt.Errorf("unknown button %q", query.Data)
-	}
-	if err != nil {
-		answer = "Error: " + err.Error()
-	}
-	if err := r.bot.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": query.ID, "text": answer}, nil); err != nil {
-		log.Printf("reminder: %v", err)
-	}
-
-	text, keyboard, err := r.render()
-	if err != nil {
-		log.Printf("reminder: %v", err)
-		return
-	}
-	edit := map[string]any{"chat_id": r.bot.chatID, "message_id": query.Message.MessageID, "text": "All done ✅"}
-	if len(keyboard) > 0 {
-		edit["text"] = text
-		edit["reply_markup"] = inlineKeyboard{keyboard}
-	}
-	if err := r.bot.call(ctx, "editMessageText", edit, nil); err != nil {
-		log.Printf("reminder: %v", err)
 	}
 }
