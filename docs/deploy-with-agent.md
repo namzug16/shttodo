@@ -99,19 +99,18 @@ Put the two `export` lines in your shell profile. AI agents read the same variab
    Now: Saturday 2026-11-28 15:00
 
    Pending items:
-   Today
-     ⬜ Gym
+   🔁 Habits for today
+     • Gym
 
-   work
-     #12 ⚠️ Review PRs (high) due 2026-11-27
+   📋 To-dos in work
+     • ⚠️ Review PRs (high, overdue since 2026-11-27)
    ```
 
-4. The server sends the stdout of the command as the message text. Each pending item keeps its "Done" button.
+4. The server sends the stdout of the command as the message text.
 
 Rules:
 
 - `/list` in Telegram shows the plain list immediately, without the agent.
-- When you push a "Done" button, the message changes to the plain list.
 - If the command fails, writes nothing or runs for more than 3 minutes, the server sends the plain list. The error is in the server log.
 - The server cuts the text at 4000 characters. Telegram does not accept more than 4096.
 - If `REMINDER_AGENT_PROMPT` is empty, the server uses a built-in prompt: short, plain text, overdue and high priority items first.
@@ -133,12 +132,20 @@ Each message to the bot that does not start with `/` goes to the agent. The agen
 - A new task gets added. The agent writes it in the marker syntax (`ADD Deliver the report #work @2026-12-01`). The server checks it like `/add`, adds it and replies:
 
   ```
-  Added #14 Deliver the report (work, high, due 2026-12-01)
+  Added to-do: Deliver the report (work, high, due 2026-12-01)
+  ```
+
+- A new habit gets added. The agent writes `HABIT Gym`.
+
+- An item that you did gets marked done. Write "I went to the gym". The agent sees the item IDs (you do not) and writes `DONE habit 1`. The server replies:
+
+  ```
+  Done ✅ Gym (streak 4)
   ```
 
 Rules:
 
-- The agent can only answer and add tasks. It cannot complete, change or delete items. Use the "Done" buttons or the CLI.
+- The agent can answer, add to-dos and habits, and mark items done. It cannot change or delete items. Use the CLI.
 - The agent can use only the groups that exist. If no group is applicable, the task goes to `master`.
 - Make sure that the reply is correct. If a new task is not correct, edit or delete it with the CLI.
 - `/add` does not use the agent. Use it for exact titles, or when the agent does not operate.

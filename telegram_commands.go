@@ -68,11 +68,16 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		if err != nil {
 			return "Error: " + err.Error() + "\nUse /add to skip the agent."
 		}
-		taskLine, isTask := strings.CutPrefix(answer, "ADD ")
-		if !isTask {
+		if strings.HasPrefix(answer, "DONE ") {
+			return r.markDone(answer)
+		}
+		if habitTitle, isHabit := strings.CutPrefix(answer, "HABIT "); isHabit {
+			command, arguments = "/habit", habitTitle
+		} else if taskLine, isTask := strings.CutPrefix(answer, "ADD "); isTask {
+			arguments = taskLine
+		} else {
 			return answer
 		}
-		arguments = taskLine
 	}
 
 	switch command {
@@ -96,7 +101,7 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		if task.Due != "" {
 			details = append(details, "due "+task.Due)
 		}
-		return fmt.Sprintf("Added #%d %s (%s)", task.ID, task.Title, strings.Join(details, ", "))
+		return fmt.Sprintf("Added to-do: %s (%s)", task.Title, strings.Join(details, ", "))
 	case "/habit":
 		title, notes, _ := strings.Cut(arguments, "\n")
 		notes = strings.TrimSpace(notes)
@@ -104,7 +109,7 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		if err != nil {
 			return "Error: " + err.Error()
 		}
-		return fmt.Sprintf("Added habit #%d %s", habit.ID, habit.Title)
+		return "Added habit: " + habit.Title
 	case "/list":
 		sent, err := r.send(ctx, false)
 		if err != nil {
@@ -123,6 +128,38 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		return telegramHelpText
 	}
 	return "Unknown command " + command + ". Send /help."
+}
+
+// markDone runs the agent's "DONE task <id>" and "DONE habit <id>" lines, one item per line.
+func (r *reminder) markDone(answer string) string {
+	var replies []string
+	for _, line := range strings.Split(answer, "\n") {
+		var kind string
+		var id int64
+		if _, err := fmt.Sscanf(line, "DONE %s %d", &kind, &id); err != nil {
+			replies = append(replies, fmt.Sprintf("Error: the agent wrote %q", line))
+			continue
+		}
+		switch kind {
+		case "task":
+			task, err := r.store.SetTaskDone(id, true)
+			if err != nil {
+				replies = append(replies, "Error: "+err.Error())
+				continue
+			}
+			replies = append(replies, "Done ✅ "+task.Title)
+		case "habit":
+			habit, err := r.store.SetHabitDone(id, "", true)
+			if err != nil {
+				replies = append(replies, "Error: "+err.Error())
+				continue
+			}
+			replies = append(replies, fmt.Sprintf("Done ✅ %s (streak %d)", habit.Title, habit.CurrentStreak))
+		default:
+			replies = append(replies, fmt.Sprintf("Error: the agent wrote %q", line))
+		}
+	}
+	return strings.Join(replies, "\n")
 }
 
 // clearChat deletes the clearMessageLimit messages up to and including lastMessageID.
@@ -154,7 +191,7 @@ func clearBatches(lastMessageID, limit int64) [][]int64 {
 // chatPrompt lets the agent either answer from the pending items or return "ADD <task line>",
 // so a new task still goes through parseTaskMessage validation.
 func (r *reminder) chatPrompt(message string) (string, error) {
-	pendingItems, _, err := r.render()
+	pendingItems, err := r.render(true)
 	if err != nil {
 		return "", err
 	}
@@ -163,15 +200,23 @@ func (r *reminder) chatPrompt(message string) (string, error) {
 	}
 	return fmt.Sprintf(`You are the assistant of the user's personal task manager. The user wrote the message below on Telegram.
 
-If the message asks to add, remember or schedule something, output only one task in this syntax:
+If the message asks to add, remember or schedule a one-time to-do, output only one task in this syntax:
 ADD title [#group] [!high|!low] [@YYYY-MM-DD]
 The markers go at the end. Use only these groups: %s. Leave out #group if none fits.
 Use @YYYY-MM-DD for a deadline, computed from today. Use !high only if the message says it is urgent or important.
 Write the title in the language of the message. Extra details go on the next lines as notes.
 
+If the message asks to add a habit, something to do every day, output only:
+HABIT title
+
+If the message says that the user did one or more pending items, output only one line per item,
+with the kind and ID from the brackets in the pending items:
+DONE task 3
+DONE habit 1
+
 Otherwise, answer the message from the pending items. Be short and direct. Use the language of the message.
-Plain text only, no Markdown. Do not invent items. You cannot complete, change or delete items:
-for that, tell the user to push the Done button in the reminder or to use the CLI.
+Plain text only, no Markdown. Do not invent items. Do not show the bracketed IDs to the user.
+You cannot change or delete items: for that, tell the user to use the CLI.
 
 Now: %s
 
