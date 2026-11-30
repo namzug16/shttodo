@@ -13,7 +13,7 @@ AI agents are the primary users. People can also use it through the CLI.
 - During the active hours, Telegram sends reminders at a fixed interval until you complete each item.
 - Each Telegram reminder has a "Done" button for tasks and habits.
 - An agent CLI (Codex by default) writes each reminder and answers your messages to the bot. Ask "do I have to do something today?", or write a new task in your own words: "deliver the report in three days". Refer to [The agent](docs/deploy-with-agent.md#the-agent).
-- For exact input, send the bot `/add Review PRs #work !high @tomorrow`, `/habit Gym` or `/list`. Send `/help` to see the syntax.
+- For exact input, send the bot `/add Review PRs #work !high @tomorrow`, `/habit Gym` or `/list`. `/clear` deletes the chat messages of the last 48 hours. Send `/help` to see the syntax.
 
 ## Agent-first
 

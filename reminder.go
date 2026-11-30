@@ -226,7 +226,7 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 				r.handleButtonPress(ctx, update.CallbackQuery)
 			}
 			if update.Message != nil && update.Message.Chat.ID == r.bot.chatID {
-				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text))
+				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text, update.Message.MessageID))
 			}
 		}
 	}

@@ -17,14 +17,18 @@ More lines become notes.
 /add Review PRs #work !high @tomorrow
 /habit Gym
 /list  send the current reminder now
+/clear delete the messages of the last 48 hours
 /help  this text`
 
 var telegramCommandMenu = []map[string]string{
 	{"command": "add", "description": "Add a task: title #group !high @tomorrow"},
 	{"command": "habit", "description": "Add a daily habit"},
 	{"command": "list", "description": "Send the current reminder now"},
+	{"command": "clear", "description": "Delete the messages of the last 48 hours"},
 	{"command": "help", "description": "Show the syntax"},
 }
+
+const clearMessageLimit = 1000
 
 var weekdaysByMarker = map[string]time.Weekday{
 	"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
@@ -41,7 +45,7 @@ func (r *reminder) reply(ctx context.Context, text string) {
 }
 
 // handleTextMessage returns the reply. Plain text without a command goes to the agent.
-func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
+func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID int64) string {
 	text = strings.TrimSpace(text)
 	command, arguments := "/add", text
 	if strings.HasPrefix(text, "/") {
@@ -110,10 +114,41 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
 			return "Nothing pending ✅"
 		}
 		return ""
+	case "/clear":
+		if err := r.clearChat(ctx, messageID); err != nil {
+			return "Error: " + err.Error()
+		}
+		return ""
 	case "/help", "/start":
 		return telegramHelpText
 	}
 	return "Unknown command " + command + ". Send /help."
+}
+
+// clearChat deletes the clearMessageLimit messages up to and including lastMessageID.
+// shortcut: the bot keeps no message log, so it deletes by ID range; Telegram skips missing IDs
+// and refuses messages older than 48 hours. Store the sent IDs if the range misses messages.
+func (r *reminder) clearChat(ctx context.Context, lastMessageID int64) error {
+	for _, messageIDs := range clearBatches(lastMessageID, clearMessageLimit) {
+		if err := r.bot.call(ctx, "deleteMessages", map[string]any{"chat_id": r.bot.chatID, "message_ids": messageIDs}, nil); err != nil {
+			log.Printf("clear: %v", err)
+		}
+	}
+	return r.store.SetState(lastReminderMessageKey, "")
+}
+
+// clearBatches splits the limit IDs up to lastMessageID into batches of 100, the deleteMessages maximum. IDs start at 1.
+func clearBatches(lastMessageID, limit int64) [][]int64 {
+	var batches [][]int64
+	firstMessageID := max(lastMessageID-limit+1, 1)
+	for batchEnd := lastMessageID; batchEnd >= firstMessageID; batchEnd -= 100 {
+		var batch []int64
+		for messageID := max(batchEnd-99, firstMessageID); messageID <= batchEnd; messageID++ {
+			batch = append(batch, messageID)
+		}
+		batches = append(batches, batch)
+	}
+	return batches
 }
 
 // chatPrompt lets the agent either answer from the pending items or return "ADD <task line>",
