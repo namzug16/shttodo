@@ -126,6 +126,8 @@ Server (`shttodo serve`):
 
 Use Docker Compose on a VPS. Tailscale keeps the server private. Refer to [docs/deploy-coolify-tailscale.md](docs/deploy-coolify-tailscale.md).
 
+To let an agent do the full deployment with SSH, refer to [docs/deploy-with-agent.md](docs/deploy-with-agent.md).
+
 ## Development
 
 ```bash
