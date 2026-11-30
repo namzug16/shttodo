@@ -9,22 +9,26 @@ import (
 	"time"
 )
 
-const telegramHelpText = `Send a message to add a task. With an agent, write it freely: "deliver the report in 3 days".
-Without an agent, or with /add, markers go at the end of the first line:
+const telegramHelpText = `Write freely. Ask "do I have to do something today?" or add a task: "deliver the report in 3 days".
+/add skips the agent. Its markers go at the end of the first line:
   #group  !high or !low  @today @tomorrow @mon..@sun @YYYY-MM-DD
 More lines become notes.
 
 /add Review PRs #work !high @tomorrow
 /habit Gym
 /list  send the current reminder now
+/clear delete the messages of the last 48 hours
 /help  this text`
 
 var telegramCommandMenu = []map[string]string{
 	{"command": "add", "description": "Add a task: title #group !high @tomorrow"},
 	{"command": "habit", "description": "Add a daily habit"},
 	{"command": "list", "description": "Send the current reminder now"},
+	{"command": "clear", "description": "Delete the messages of the last 48 hours"},
 	{"command": "help", "description": "Show the syntax"},
 }
+
+const clearMessageLimit = 1000
 
 var weekdaysByMarker = map[string]time.Weekday{
 	"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
@@ -40,8 +44,8 @@ func (r *reminder) reply(ctx context.Context, text string) {
 	}
 }
 
-// handleTextMessage returns the reply. Plain text without a command adds a task.
-func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
+// handleTextMessage returns the reply. Plain text without a command goes to the agent.
+func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID int64) string {
 	text = strings.TrimSpace(text)
 	command, arguments := "/add", text
 	if strings.HasPrefix(text, "/") {
@@ -54,13 +58,21 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
 		command, _, _ = strings.Cut(command, "@")
 	}
 
-	if !strings.HasPrefix(text, "/") && r.agentCommand != "" {
+	if !strings.HasPrefix(text, "/") {
+		prompt, err := r.chatPrompt(text)
+		if err != nil {
+			return "Error: " + err.Error()
+		}
 		// shortcut: updates wait while the agent runs; move it to a goroutine if that gets annoying.
-		line, err := runAgent(ctx, r.agentCommand, r.taskParsingPrompt(text))
+		answer, err := runAgent(ctx, r.agentCommand, prompt)
 		if err != nil {
 			return "Error: " + err.Error() + "\nUse /add to skip the agent."
 		}
-		arguments = line
+		taskLine, isTask := strings.CutPrefix(answer, "ADD ")
+		if !isTask {
+			return answer
+		}
+		arguments = taskLine
 	}
 
 	switch command {
@@ -102,25 +114,72 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
 			return "Nothing pending ✅"
 		}
 		return ""
+	case "/clear":
+		if err := r.clearChat(ctx, messageID); err != nil {
+			return "Error: " + err.Error()
+		}
+		return ""
 	case "/help", "/start":
 		return telegramHelpText
 	}
 	return "Unknown command " + command + ". Send /help."
 }
 
-// taskParsingPrompt asks the agent to turn free text into the marker syntax, so parseTaskMessage still validates it.
-func (r *reminder) taskParsingPrompt(message string) string {
-	return fmt.Sprintf(`Convert the message below into one task line in this syntax:
-title [#group] [!high|!low] [@YYYY-MM-DD]
+// clearChat deletes the clearMessageLimit messages up to and including lastMessageID.
+// shortcut: the bot keeps no message log, so it deletes by ID range; Telegram skips missing IDs
+// and refuses messages older than 48 hours. Store the sent IDs if the range misses messages.
+func (r *reminder) clearChat(ctx context.Context, lastMessageID int64) error {
+	for _, messageIDs := range clearBatches(lastMessageID, clearMessageLimit) {
+		if err := r.bot.call(ctx, "deleteMessages", map[string]any{"chat_id": r.bot.chatID, "message_ids": messageIDs}, nil); err != nil {
+			log.Printf("clear: %v", err)
+		}
+	}
+	return r.store.SetState(lastReminderMessageKey, "")
+}
+
+// clearBatches splits the limit IDs up to lastMessageID into batches of 100, the deleteMessages maximum. IDs start at 1.
+func clearBatches(lastMessageID, limit int64) [][]int64 {
+	var batches [][]int64
+	firstMessageID := max(lastMessageID-limit+1, 1)
+	for batchEnd := lastMessageID; batchEnd >= firstMessageID; batchEnd -= 100 {
+		var batch []int64
+		for messageID := max(batchEnd-99, firstMessageID); messageID <= batchEnd; messageID++ {
+			batch = append(batch, messageID)
+		}
+		batches = append(batches, batch)
+	}
+	return batches
+}
+
+// chatPrompt lets the agent either answer from the pending items or return "ADD <task line>",
+// so a new task still goes through parseTaskMessage validation.
+func (r *reminder) chatPrompt(message string) (string, error) {
+	pendingItems, _, err := r.render()
+	if err != nil {
+		return "", err
+	}
+	if pendingItems == "" {
+		pendingItems = "(nothing pending)"
+	}
+	return fmt.Sprintf(`You are the assistant of the user's personal task manager. The user wrote the message below on Telegram.
+
+If the message asks to add, remember or schedule something, output only one task in this syntax:
+ADD title [#group] [!high|!low] [@YYYY-MM-DD]
 The markers go at the end. Use only these groups: %s. Leave out #group if none fits.
 Use @YYYY-MM-DD for a deadline, computed from today. Use !high only if the message says it is urgent or important.
 Write the title in the language of the message. Extra details go on the next lines as notes.
-Output only the task, no quotes, no Markdown.
 
-Today: %s
+Otherwise, answer the message from the pending items. Be short and direct. Use the language of the message.
+Plain text only, no Markdown. Do not invent items. You cannot complete, change or delete items:
+for that, tell the user to push the Done button in the reminder or to use the CLI.
+
+Now: %s
+
+Pending items:
+%s
 
 Message:
-%s`, r.groupNames(), time.Now().Format("Monday 2006-01-02"), message)
+%s`, r.groupNames(), time.Now().Format("Monday 2006-01-02 15:04"), pendingItems, message), nil
 }
 
 func (r *reminder) groupNames() string {

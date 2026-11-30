@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"syscall"
 	"time"
-	_ "time/tzdata" // the distroless image has no zoneinfo; TZ still has to resolve.
+	_ "time/tzdata" // TZ must resolve even when the image has no zoneinfo.
 )
 
 //go:embed SKILL.md
@@ -72,8 +72,11 @@ func runServe() error {
 	if err != nil {
 		return errValidationFailed("%v", err)
 	}
-	agentCommand := os.Getenv("REMINDER_AGENT_COMMAND")
-	if _, err := exec.LookPath("sh"); agentCommand != "" && err != nil {
+	agentCommand, err := requiredEnv("REMINDER_AGENT_COMMAND")
+	if err != nil {
+		return err
+	}
+	if _, err := exec.LookPath("sh"); err != nil {
 		return errValidationFailed("REMINDER_AGENT_COMMAND needs sh, but sh is not on PATH: %v", err)
 	}
 	agentPrompt := envOrDefault("REMINDER_AGENT_PROMPT", defaultAgentPrompt)
@@ -96,9 +99,6 @@ func runServe() error {
 		defer cancel()
 		httpServer.Shutdown(shutdownCtx)
 	}()
-	if agentCommand != "" {
-		log.Printf("reminder text comes from REMINDER_AGENT_COMMAND")
-	}
 	log.Printf("shttodo listening on %s, reminders every %d minutes during %02d-%02d %s",
 		listenAddress, intervalMinutes, activeStartHour, activeEndHour, time.Local)
 	if err := httpServer.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {

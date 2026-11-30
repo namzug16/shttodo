@@ -12,8 +12,8 @@ AI agents are the primary users. People can also use it through the CLI.
 - Daily habits have a history and streaks. You can mark the days that you missed.
 - During the active hours, Telegram sends reminders at a fixed interval until you complete each item.
 - Each Telegram reminder has a "Done" button for tasks and habits.
-- An agent CLI, for example Codex, can write the reminder text. It can also add tasks from your own words: "deliver the report in three days". Refer to [docs/reminder-agent.md](docs/reminder-agent.md).
-- You can add items from your phone. Send the bot `Review PRs #work !high @tomorrow`, `/habit Gym` or `/list`. Send `/help` to see the syntax.
+- An agent CLI (Codex by default) writes each reminder and answers your messages to the bot. Ask "do I have to do something today?", or write a new task in your own words: "deliver the report in three days". Refer to [The agent](docs/deploy-with-agent.md#the-agent).
+- For exact input, send the bot `/add Review PRs #work !high @tomorrow`, `/habit Gym` or `/list`. `/clear` deletes the chat messages of the last 48 hours. Send `/help` to see the syntax.
 
 ## Agent-first
 
@@ -116,7 +116,7 @@ Server (`shttodo serve`):
 | `TELEGRAM_CHAT_ID` | required | the only chat that the bot uses |
 | `REMINDER_INTERVAL_MINUTES` | `60` | 1440 divided by this value must give a whole number |
 | `REMINDER_ACTIVE_HOURS` | `09-21` | includes the two hours. `22-06` continues after midnight |
-| `REMINDER_AGENT_COMMAND` | empty | a shell command that writes the reminder text and reads the messages to the bot. Refer to [docs/reminder-agent.md](docs/reminder-agent.md) |
+| `REMINDER_AGENT_COMMAND` | required (Codex in `docker-compose.yml`) | a shell command that writes the reminders and answers the messages to the bot. Refer to [The agent](docs/deploy-with-agent.md#the-agent) |
 | `REMINDER_AGENT_PROMPT` | built-in | the instructions for the agent |
 | `TZ` | system | the IANA timezone for reminders, due dates and habit days |
 | `SHTTODO_DATABASE_PATH` | `shttodo.db` | the SQLite file (`/data/shttodo.db` in Docker) |
@@ -124,9 +124,7 @@ Server (`shttodo serve`):
 
 ## Deployment
 
-Use Docker Compose on a VPS. Tailscale keeps the server private. Refer to [docs/deploy-coolify-tailscale.md](docs/deploy-coolify-tailscale.md).
-
-To let an agent do the full deployment with SSH, refer to [docs/deploy-with-agent.md](docs/deploy-with-agent.md).
+Use Docker Compose on a VPS. Tailscale keeps the server private. An agent can do the full deployment with SSH. Refer to [docs/deploy-with-agent.md](docs/deploy-with-agent.md).
 
 ## Development
 
@@ -138,13 +136,13 @@ go build .
 ## Architecture
 
 - One Go binary contains the CLI and the server. It uses the standard library and `modernc.org/sqlite` (pure Go, no cgo).
-- The server uses SQLite, a REST API with a Bearer token, the Telegram Bot API with long polling and a built-in scheduler.
+- The server uses SQLite, a REST API with a Bearer token, the Telegram Bot API with long polling, a built-in scheduler and an agent CLI for the Telegram text.
 
 ## Principles
 
 - Agents are the primary users. People can also use it easily.
 - You host it yourself. It has one user. It shows its own documentation.
 - It has few dependencies and uses few tokens.
-- It has no web dashboard, no AI models in the binary and no paid services. An agent CLI is optional.
+- It has no web dashboard and no AI models in the binary. An agent CLI writes the Telegram text.
 
 **Get shit done.**
