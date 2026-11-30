@@ -28,7 +28,7 @@ type reminder struct {
 	intervalMinutes int
 	activeStartHour int
 	activeEndHour   int
-	agentCommand    string // empty means the reminder text is the plain list.
+	agentCommand    string
 	agentPrompt     string
 }
 
@@ -169,7 +169,7 @@ func (r *reminder) send(ctx context.Context, writeWithAgent bool) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	if writeWithAgent && r.agentCommand != "" && len(keyboard) > 0 {
+	if writeWithAgent && len(keyboard) > 0 {
 		input := fmt.Sprintf("%s\n\nNow: %s\n\nPending items:\n%s", r.agentPrompt, time.Now().Format("Monday 2006-01-02 15:04"), text)
 		if agentText, err := runAgent(ctx, r.agentCommand, input); err != nil {
 			log.Printf("reminder: %v", err)
