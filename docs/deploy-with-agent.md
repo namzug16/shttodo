@@ -113,7 +113,7 @@ Rules:
 - `/list` in Telegram shows the plain list immediately, without the agent.
 - If the command fails, writes nothing or runs for more than 3 minutes, the server sends the plain list. The error is in the server log.
 - The server cuts the text at 4000 characters. Telegram does not accept more than 4096.
-- If `REMINDER_AGENT_PROMPT` is empty, the server uses a built-in prompt: short, plain text, overdue and high priority items first.
+- If `REMINDER_AGENT_PROMPT` is empty, the server uses a built-in prompt: an aggressive "JUST DO IT!" coach, one item per line with an emoji, overdue and high priority items first, plain text.
 
 ### Messages
 
