@@ -145,9 +145,10 @@ Each message to the bot that does not start with `/` goes to the agent. The agen
 
 Rules:
 
-- The agent can answer, add to-dos and habits, and mark items done. It cannot change or delete items. Use the CLI.
-- The agent can use only the groups that exist. If no group is applicable, the task goes to `master`.
-- Make sure that the reply is correct. If a new task is not correct, edit or delete it with the CLI.
+- The agent can answer, add to-dos and habits, mark items done or not done, change to-dos, make a to-do a habit, and delete items.
+- Before the bot changes a to-do, makes it a habit or deletes an item, it sends a preview with **Confirm** and **Cancel** buttons. Nothing changes until you push **Confirm**. A new message cancels the preview.
+- The agent can use only the groups that exist. If no group is applicable, the task goes to `master`. To add a group, send `/new_group name`.
+- Make sure that the reply is correct. If a new task is not correct, tell the bot to change or delete it.
 - `/add` does not use the agent. Use it for exact titles, or when the agent does not operate.
 - The bot does not read other messages while the agent operates (usually some seconds).
 - The prompt for messages is built in. `REMINDER_AGENT_PROMPT` is only for the reminders.
