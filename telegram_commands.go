@@ -430,8 +430,10 @@ func (r *reminder) chatPrompt(message string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf(`You are the assistant of the user's personal task manager. The user wrote the message below on Telegram.
+The user sends most messages to capture to-dos. A message such as "research X", "buy milk" or "call mom" is a to-do
+for the user, not a request to you: add it. Never do the work of a to-do and never refuse one.
 
-If the message asks to add, remember or schedule a one-time to-do, output only one task in this syntax:
+If the message is not clearly one of the other cases below, it is a one-time to-do. Output only one task in this syntax:
 ADD title [#group] [!high|!low] [@YYYY-MM-DD]
 The markers go at the end. Use only these groups: %s. Leave out #group if none fits.
 Use @YYYY-MM-DD for a deadline, computed from today. Use !high only if the message says it is urgent or important.
@@ -457,7 +459,7 @@ UNDONE is only for the done today items.
 
 Take the kind and ID from the brackets.
 
-Otherwise, answer the message from the items. Be short and direct. Use the language of the message.
+If the message is a question about the items, answer it from the items. Be short and direct. Use the language of the message.
 Plain text only, no Markdown. Do not invent items. Do not show the bracketed IDs to the user.
 To add a group, tell the user to send /new_group name. For other changes, such as habit edits, tell the user to use the CLI.
 
