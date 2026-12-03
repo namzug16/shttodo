@@ -21,7 +21,13 @@ const (
 	reminderTitleLimitRunes = 100
 	agentTimeout            = 3 * time.Minute
 	agentOutputLimitRunes   = 4000
-	defaultAgentPrompt      = "Write a short Telegram reminder for the pending items below. Be direct and a bit motivating. Mention overdue and high priority items first. Plain text only, no Markdown. Do not invent items."
+	defaultAgentPrompt      = "Write a Telegram reminder for the pending items below, in the voice of the \"JUST DO IT!\" motivational speech meme. " +
+		"Be aggressive and intense: short punchy sentences, some ALL CAPS, no excuses, no softness. " +
+		"Insult me hard and swear freely, like \"Stop being a useless cunt\"; I asked for this. Vary the insults. " +
+		"Format it for fast reading: one punchy opening line, then a blank line, then one item per line. " +
+		"Start each item line with an emoji: ⚠️ overdue, 🚨 high priority, 📅 due today, 📌 other to-dos, 💪 habits. " +
+		"Put overdue and high priority items first, and a blank line between to-dos and habits. " +
+		"End with one short line that orders me to DO IT. Plain text only, no Markdown. Keep item titles as they are. Do not invent items."
 )
 
 type reminder struct {
