@@ -63,7 +63,7 @@ func TestHandleTextMessage(t *testing.T) {
 		{"/bogus", "Unknown command /bogus. Send /help."},
 	}
 	for _, testCase := range cases {
-		if got := r.handleTextMessage(t.Context(), testCase.message, 0); got != testCase.wantReply {
+		if got := r.handleTextMessage(t.Context(), testCase.message); got != testCase.wantReply {
 			t.Errorf("%q: got %q, want %q", testCase.message, got, testCase.wantReply)
 		}
 	}
@@ -75,32 +75,32 @@ func TestHandleTextMessage(t *testing.T) {
 
 func TestHandleTextMessageWithAgent(t *testing.T) {
 	r := &reminder{store: newTestStore(t), agentCommand: `grep -q "deliver x in three days" && echo "ADD Deliver X @2027-06-01"`}
-	if got, want := r.handleTextMessage(t.Context(), "i have to deliver x in three days", 0), "Added to-do: Deliver X (master, due 2027-06-01)"; got != want {
+	if got, want := r.handleTextMessage(t.Context(), "i have to deliver x in three days"), "Added to-do: Deliver X (master, due 2027-06-01)"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
-	if got, want := r.handleTextMessage(t.Context(), "/add Exact title", 0), "Added to-do: Exact title (master)"; got != want {
+	if got, want := r.handleTextMessage(t.Context(), "/add Exact title"), "Added to-do: Exact title (master)"; got != want {
 		t.Errorf("/add must skip the agent: got %q, want %q", got, want)
 	}
 	// The agent sees the pending items and its answer goes back as the reply.
 	r.agentCommand = `awk '/\[task 1\] Deliver X \(due 2027-06-01\)/{a=1} /\[task 2\] Exact title/{b=1} END{if (!(a && b)) exit 1; print "Deliver X first."}'`
-	if got, want := r.handleTextMessage(t.Context(), "what do i have to do?", 0), "Deliver X first."; got != want {
+	if got, want := r.handleTextMessage(t.Context(), "what do i have to do?"), "Deliver X first."; got != want {
 		t.Errorf("answer: got %q, want %q", got, want)
 	}
 	r.agentCommand = `printf 'DONE task 1\nDONE task 99'`
-	if got, want := r.handleTextMessage(t.Context(), "i delivered x", 0), "Done ✅ Deliver X\nError: task 99 does not exist"; got != want {
+	if got, want := r.handleTextMessage(t.Context(), "i delivered x"), "Done ✅ Deliver X\nError: task 99 does not exist"; got != want {
 		t.Errorf("done: got %q, want %q", got, want)
 	}
 	// The agent sees the items done today and can undo them.
 	r.agentCommand = `awk '/^Done today:/{d=1} d && /\[task 1\] Deliver X/{f=1} END{if (!f) exit 1; print "UNDONE task 1"}'`
-	if got, want := r.handleTextMessage(t.Context(), "oops, i did not deliver x", 0), "Not done ↩️ Deliver X"; got != want {
+	if got, want := r.handleTextMessage(t.Context(), "oops, i did not deliver x"), "Not done ↩️ Deliver X"; got != want {
 		t.Errorf("undone: got %q, want %q", got, want)
 	}
 	r.agentCommand = "echo HABIT Gym"
-	if got, want := r.handleTextMessage(t.Context(), "add the gym as a habit", 0), "Added habit: Gym"; got != want {
+	if got, want := r.handleTextMessage(t.Context(), "add the gym as a habit"), "Added habit: Gym"; got != want {
 		t.Errorf("habit: got %q, want %q", got, want)
 	}
 	r.agentCommand = "exit 1"
-	if got := r.handleTextMessage(t.Context(), "anything", 0); !strings.HasPrefix(got, "Error: agent command") {
+	if got := r.handleTextMessage(t.Context(), "anything"); !strings.HasPrefix(got, "Error: agent command") {
 		t.Errorf("failing agent: got %q", got)
 	}
 }
@@ -126,7 +126,7 @@ func TestNeedsConfirmation(t *testing.T) {
 func TestConfirmedActions(t *testing.T) {
 	r := &reminder{store: newTestStore(t)}
 	for _, line := range []string{"/add Deliver X @2027-06-01", "/add Exact title", "/habit Gym"} {
-		r.handleTextMessage(t.Context(), line, 0)
+		r.handleTextMessage(t.Context(), line)
 	}
 	// confirm runs an agent reply the way the Confirm button does.
 	confirm := func(answer string) (preview, result string) {
@@ -176,22 +176,11 @@ func TestConfirmedActions(t *testing.T) {
 		t.Errorf("tap after cancel: got %q", got)
 	}
 	pending()
-	r.handleTextMessage(t.Context(), "/help", 0)
+	r.handleTextMessage(t.Context(), "/help")
 	if got := r.resolvePendingAction(8, true); got != "This preview expired. Ask again." {
 		t.Errorf("a new message must cancel the preview: got %q", got)
 	}
 	if _, err := r.store.GetHabit(1, ""); err != nil {
 		t.Errorf("the habit must still exist: %v", err)
-	}
-}
-
-func TestClearBatches(t *testing.T) {
-	batches := clearBatches(250, 1000)
-	if len(batches) != 3 || batches[0][0] != 151 || batches[0][99] != 250 || batches[2][0] != 1 || batches[2][49] != 50 {
-		t.Errorf("clearBatches(250, 1000) = %v", batches)
-	}
-	batches = clearBatches(5000, 150)
-	if len(batches) != 2 || batches[1][0] != 4851 || len(batches[1]) != 50 {
-		t.Errorf("clearBatches(5000, 150) = %v", batches)
 	}
 }

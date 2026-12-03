@@ -233,7 +233,7 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 		for _, update := range updates {
 			nextUpdateOffset = update.UpdateID + 1
 			if update.Message != nil && update.Message.Chat.ID == r.bot.chatID {
-				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text, update.Message.MessageID))
+				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text))
 			}
 			if query := update.CallbackQuery; query != nil && query.Message != nil && query.Message.Chat.ID == r.bot.chatID {
 				r.handleConfirmationButton(ctx, query)
