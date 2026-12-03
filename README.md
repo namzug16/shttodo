@@ -11,9 +11,10 @@ AI agents are the primary users. People can also use it through the CLI.
 - Groups keep tasks for projects, companies or personal work apart. `master` is the default group. You cannot delete it.
 - Daily habits have a history and streaks. You can mark the days that you missed.
 - During the active hours, Telegram sends reminders at a fixed interval until you complete each item.
+- A task that is overdue, or due today after 18:00, also gets a short message every 20 minutes during the active hours. It stops when you complete the task or move its deadline to a later day.
 - To mark a to-do or a habit done, tell the bot: "I went to the gym". You can also tell it to undo that, to change a to-do ("move the report to Friday, it is urgent"), to make a to-do a daily habit, or to delete an item. Before the bot changes or deletes an item, it asks you to confirm.
 - An agent CLI (Codex by default) writes each reminder and answers your messages to the bot. Ask "do I have to do something today?", or write a new task in your own words: "deliver the report in three days". Refer to [The agent](docs/deploy-with-agent.md#the-agent).
-- For exact input, send the bot `/add Review PRs #work !high @tomorrow`, `/habit Gym`, `/new_group work` or `/list`. `/clear` deletes the chat messages of the last 48 hours. Send `/help` to see the syntax.
+- For exact input, send the bot `/add Review PRs #work !high @tomorrow`, `/habit Gym`, `/new_group work` or `/list`. Send `/help` to see the syntax.
 
 ## Agent-first
 

@@ -15,6 +15,9 @@ const (
 	reminderTextLimitBytes  = 3800 // Telegram allows 4096 characters per message.
 	lastReminderMessageKey  = "last_reminder_message_id"
 	pendingActionKey        = "pending_action" // "<preview message ID>\n<agent reply>"
+	lastNagMessageKey       = "last_nag_message_id"
+	nagIntervalMinutes      = 20
+	nagDueTodayStartHour    = 18 // Tasks due today get the nag from this hour; overdue tasks get it all day.
 	reminderTitleLimitRunes = 100
 	agentTimeout            = 3 * time.Minute
 	agentOutputLimitRunes   = 4000
@@ -158,20 +161,62 @@ func (r *reminder) render(includeIDs bool) (string, error) {
 	return buildReminder(habits, tasks, todayDate(), includeIDs), nil
 }
 
+// runSchedule sends the reminder at each interval and the nag in the 20-minute slots between them, both only in active hours.
 func (r *reminder) runSchedule(ctx context.Context) {
 	for {
-		next := nextReminderTime(time.Now(), r.intervalMinutes)
+		now := time.Now()
+		next := nextReminderTime(now, r.intervalMinutes)
+		nextNag := nextReminderTime(now, nagIntervalMinutes)
+		// The reminder already lists the late tasks, so it wins a shared slot.
+		isNag := nextNag.Before(next)
+		if isNag {
+			next = nextNag
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(time.Until(next)):
 		}
-		if withinActiveHours(next, r.activeStartHour, r.activeEndHour) {
-			if _, err := r.send(ctx, true); err != nil {
-				log.Printf("reminder: %v", err)
-			}
+		if !withinActiveHours(next, r.activeStartHour, r.activeEndHour) {
+			continue
+		}
+		var err error
+		if isNag {
+			err = r.nag(ctx, next)
+		} else {
+			_, err = r.send(ctx, true)
+		}
+		if err != nil {
+			log.Printf("reminder: %v", err)
 		}
 	}
+}
+
+// buildNag lists the pending tasks that are overdue, or due today from nagDueTodayStartHour. Empty text means no task is late.
+func buildNag(tasks []Task, today string, hour int) string {
+	var lines []string
+	for _, task := range tasks {
+		switch {
+		case task.Due != "" && task.Due < today:
+			lines = append(lines, "  • ⚠️ "+truncateRunes(task.Title, reminderTitleLimitRunes)+" (overdue since "+task.Due+")")
+		case task.Due == today && hour >= nagDueTodayStartHour:
+			lines = append(lines, "  • 📅 "+truncateRunes(task.Title, reminderTitleLimitRunes)+" (due today)")
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	text := "⏰ Still not done:\n" + strings.Join(lines, "\n") + "\n\nMark it done or move the deadline to stop this message."
+	return truncateRunes(text, reminderTextLimitBytes)
+}
+
+// nag sends the late tasks every 20 minutes until they are done or have a later deadline.
+func (r *reminder) nag(ctx context.Context, moment time.Time) error {
+	tasks, err := r.store.ListTasks("", false)
+	if err != nil {
+		return err
+	}
+	return r.replaceMessage(ctx, lastNagMessageKey, buildNag(tasks, moment.Format(dateLayout), moment.Hour()))
 }
 
 // send replaces the previous reminder, so the chat keeps only the current list. It reports false when nothing is pending.
@@ -189,28 +234,33 @@ func (r *reminder) send(ctx context.Context, writeWithAgent bool) (bool, error) 
 			text = agentText
 		}
 	}
-	previousMessageID, err := r.store.GetState(lastReminderMessageKey)
+	return text != "", r.replaceMessage(ctx, lastReminderMessageKey, text)
+}
+
+// replaceMessage deletes the message whose ID is stored at stateKey, then sends text and stores its ID. Empty text only deletes.
+func (r *reminder) replaceMessage(ctx context.Context, stateKey, text string) error {
+	previousMessageID, err := r.store.GetState(stateKey)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if previousMessageID != "" {
 		messageID, _ := strconv.ParseInt(previousMessageID, 10, 64)
-		// Telegram refuses to delete messages older than 48 hours; that is not a reason to skip this reminder.
+		// Telegram refuses to delete messages older than 48 hours; that is not a reason to skip this message.
 		if err := r.bot.call(ctx, "deleteMessage", map[string]any{"chat_id": r.bot.chatID, "message_id": messageID}, nil); err != nil {
 			log.Printf("reminder: %v", err)
 		}
-		if err := r.store.SetState(lastReminderMessageKey, ""); err != nil {
-			return false, err
+		if err := r.store.SetState(stateKey, ""); err != nil {
+			return err
 		}
 	}
 	if text == "" {
-		return false, nil
+		return nil
 	}
 	var message telegramMessage
 	if err := r.bot.call(ctx, "sendMessage", map[string]any{"chat_id": r.bot.chatID, "text": text}, &message); err != nil {
-		return false, err
+		return err
 	}
-	return true, r.store.SetState(lastReminderMessageKey, strconv.FormatInt(message.MessageID, 10))
+	return r.store.SetState(stateKey, strconv.FormatInt(message.MessageID, 10))
 }
 
 func (r *reminder) pollUpdates(ctx context.Context) {
@@ -233,7 +283,7 @@ func (r *reminder) pollUpdates(ctx context.Context) {
 		for _, update := range updates {
 			nextUpdateOffset = update.UpdateID + 1
 			if update.Message != nil && update.Message.Chat.ID == r.bot.chatID {
-				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text, update.Message.MessageID))
+				r.reply(ctx, r.handleTextMessage(ctx, update.Message.Text))
 			}
 			if query := update.CallbackQuery; query != nil && query.Message != nil && query.Message.Chat.ID == r.bot.chatID {
 				r.handleConfirmationButton(ctx, query)

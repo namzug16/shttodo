@@ -19,7 +19,6 @@ More lines become notes.
 /habit Gym
 /new_group work  add a group
 /list  send the current reminder now
-/clear delete the messages of the last 48 hours
 /help  this text`
 
 var telegramCommandMenu = []map[string]string{
@@ -27,11 +26,8 @@ var telegramCommandMenu = []map[string]string{
 	{"command": "habit", "description": "Add a daily habit"},
 	{"command": "new_group", "description": "Add a group: /new_group name"},
 	{"command": "list", "description": "Send the current reminder now"},
-	{"command": "clear", "description": "Delete the messages of the last 48 hours"},
 	{"command": "help", "description": "Show the syntax"},
 }
-
-const clearMessageLimit = 1000
 
 var weekdaysByMarker = map[string]time.Weekday{
 	"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
@@ -48,7 +44,7 @@ func (r *reminder) reply(ctx context.Context, text string) {
 }
 
 // handleTextMessage returns the reply. Plain text without a command goes to the agent.
-func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID int64) string {
+func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
 	// A new message cancels the preview that waits for confirmation, so an old button cannot run a forgotten action.
 	if err := r.store.SetState(pendingActionKey, ""); err != nil {
 		return "Error: " + err.Error()
@@ -122,11 +118,6 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string, messageID
 		}
 		if !sent {
 			return "Nothing pending ✅"
-		}
-		return ""
-	case "/clear":
-		if err := r.clearChat(ctx, messageID); err != nil {
-			return "Error: " + err.Error()
 		}
 		return ""
 	case "/help", "/start":
@@ -389,32 +380,6 @@ func (r *reminder) convertTaskToHabit(answer string) string {
 	return "Changed to-do to habit: " + habit.Title
 }
 
-// clearChat deletes the clearMessageLimit messages up to and including lastMessageID.
-// shortcut: the bot keeps no message log, so it deletes by ID range; Telegram skips missing IDs
-// and refuses messages older than 48 hours. Store the sent IDs if the range misses messages.
-func (r *reminder) clearChat(ctx context.Context, lastMessageID int64) error {
-	for _, messageIDs := range clearBatches(lastMessageID, clearMessageLimit) {
-		if err := r.bot.call(ctx, "deleteMessages", map[string]any{"chat_id": r.bot.chatID, "message_ids": messageIDs}, nil); err != nil {
-			log.Printf("clear: %v", err)
-		}
-	}
-	return r.store.SetState(lastReminderMessageKey, "")
-}
-
-// clearBatches splits the limit IDs up to lastMessageID into batches of 100, the deleteMessages maximum. IDs start at 1.
-func clearBatches(lastMessageID, limit int64) [][]int64 {
-	var batches [][]int64
-	firstMessageID := max(lastMessageID-limit+1, 1)
-	for batchEnd := lastMessageID; batchEnd >= firstMessageID; batchEnd -= 100 {
-		var batch []int64
-		for messageID := max(batchEnd-99, firstMessageID); messageID <= batchEnd; messageID++ {
-			batch = append(batch, messageID)
-		}
-		batches = append(batches, batch)
-	}
-	return batches
-}
-
 // chatPrompt lets the agent answer from the items or reply with one command, such as "ADD <task line>",
 // so a new or changed task still goes through parseTaskMessage validation.
 func (r *reminder) chatPrompt(message string) (string, error) {
@@ -430,8 +395,10 @@ func (r *reminder) chatPrompt(message string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf(`You are the assistant of the user's personal task manager. The user wrote the message below on Telegram.
+The user sends most messages to capture to-dos. A message such as "research X", "buy milk" or "call mom" is a to-do
+for the user, not a request to you: add it. Never do the work of a to-do and never refuse one.
 
-If the message asks to add, remember or schedule a one-time to-do, output only one task in this syntax:
+If the message is not clearly one of the other cases below, it is a one-time to-do. Output only one task in this syntax:
 ADD title [#group] [!high|!low] [@YYYY-MM-DD]
 The markers go at the end. Use only these groups: %s. Leave out #group if none fits.
 Use @YYYY-MM-DD for a deadline, computed from today. Use !high only if the message says it is urgent or important.
@@ -457,7 +424,7 @@ UNDONE is only for the done today items.
 
 Take the kind and ID from the brackets.
 
-Otherwise, answer the message from the items. Be short and direct. Use the language of the message.
+If the message is a question about the items, answer it from the items. Be short and direct. Use the language of the message.
 Plain text only, no Markdown. Do not invent items. Do not show the bracketed IDs to the user.
 To add a group, tell the user to send /new_group name. For other changes, such as habit edits, tell the user to use the CLI.
 

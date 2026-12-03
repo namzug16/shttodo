@@ -91,3 +91,21 @@ func TestRunAgent(t *testing.T) {
 		t.Error("empty output must fail")
 	}
 }
+
+func TestBuildNag(t *testing.T) {
+	tasks := []Task{
+		{Title: "Late", Due: "2026-03-09"},
+		{Title: "Today", Due: "2026-03-10"},
+		{Title: "Later", Due: "2026-03-11"},
+		{Title: "No deadline"},
+	}
+	if got := buildNag(tasks, "2026-03-10", 10); !strings.Contains(got, "Late (overdue since 2026-03-09)") || strings.Contains(got, "Today") || strings.Contains(got, "Later") {
+		t.Errorf("before 18:00: got %q", got)
+	}
+	if got := buildNag(tasks, "2026-03-10", 18); !strings.Contains(got, "Today (due today)") || strings.Contains(got, "Later") || strings.Contains(got, "No deadline") {
+		t.Errorf("from 18:00: got %q", got)
+	}
+	if got := buildNag(tasks[2:], "2026-03-10", 20); got != "" {
+		t.Errorf("nothing late: got %q", got)
+	}
+}
