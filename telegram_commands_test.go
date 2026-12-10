@@ -61,6 +61,8 @@ func TestHandleTextMessage(t *testing.T) {
 		{"/habit Gym\nevery morning", "Added habit: Gym"},
 		{"/add", "Error: the title is empty"},
 		{"/bogus", "Unknown command /bogus. Send /help."},
+		{"/sleep", "Sleeping 😴 No scheduled messages until /wake."},
+		{"/wake", "Awake ⏰ Scheduled messages are back."},
 	}
 	for _, testCase := range cases {
 		if got := r.handleTextMessage(t.Context(), testCase.message); got != testCase.wantReply {

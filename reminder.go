@@ -16,6 +16,7 @@ const (
 	lastReminderMessageKey  = "last_reminder_message_id"
 	pendingActionKey        = "pending_action" // "<preview message ID>\n<agent reply>"
 	lastNagMessageKey       = "last_nag_message_id"
+	sleepingKey             = "sleeping" // "true" stops the scheduled reminder and nag until /wake.
 	nagIntervalMinutes      = 20
 	nagDueTodayStartHour    = 18 // Tasks due today get the nag from this hour; overdue tasks get it all day.
 	reminderTitleLimitRunes = 100
@@ -186,7 +187,13 @@ func (r *reminder) runSchedule(ctx context.Context) {
 		if !withinActiveHours(next, r.activeStartHour, r.activeEndHour) {
 			continue
 		}
-		var err error
+		sleeping, err := r.store.GetState(sleepingKey)
+		if err != nil {
+			log.Printf("reminder: %v", err)
+		}
+		if sleeping == "true" {
+			continue
+		}
 		if isNag {
 			err = r.nag(ctx, next)
 		} else {

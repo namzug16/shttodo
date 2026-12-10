@@ -15,17 +15,21 @@ const telegramHelpText = `Write freely. Ask "do I have to do something today?" o
   #group  !high or !low  @today @tomorrow @mon..@sun @YYYY-MM-DD
 More lines become notes.
 
+/list  send the current reminder now
 /add Review PRs #work !high @tomorrow
 /habit Gym
 /new_group work  add a group
-/list  send the current reminder now
+/sleep  stop the scheduled messages
+/wake  start the scheduled messages again
 /help  this text`
 
 var telegramCommandMenu = []map[string]string{
+	{"command": "list", "description": "Send the current reminder now"},
 	{"command": "add", "description": "Add a task: title #group !high @tomorrow"},
 	{"command": "habit", "description": "Add a daily habit"},
 	{"command": "new_group", "description": "Add a group: /new_group name"},
-	{"command": "list", "description": "Send the current reminder now"},
+	{"command": "sleep", "description": "Stop the scheduled messages until /wake"},
+	{"command": "wake", "description": "Start the scheduled messages again"},
 	{"command": "help", "description": "Show the syntax"},
 }
 
@@ -120,6 +124,15 @@ func (r *reminder) handleTextMessage(ctx context.Context, text string) string {
 			return "Nothing pending ✅"
 		}
 		return ""
+	case "/sleep", "/wake":
+		isSleeping := command == "/sleep"
+		if err := r.store.SetState(sleepingKey, strconv.FormatBool(isSleeping)); err != nil {
+			return "Error: " + err.Error()
+		}
+		if isSleeping {
+			return "Sleeping 😴 No scheduled messages until /wake."
+		}
+		return "Awake ⏰ Scheduled messages are back."
 	case "/help", "/start":
 		return telegramHelpText
 	}
